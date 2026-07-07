@@ -347,3 +347,37 @@ test("install writes hooks even when setup validation warns", () => {
   assert.equal(hooks.afterFileEdit.length, 1);
   assert.equal(hooks.postToolUse.length, 1);
 });
+
+test("install disables WakaTime global AI transcript sync", () => {
+  const home = path.join(os.tmpdir(), "cursor-wakatime-ai-sync-home");
+  const wakatimeCli = path.join(home, ".wakatime", "wakatime-cli");
+  const wakatimeConfig = path.join(home, ".wakatime.cfg");
+  const cursorHooks = path.join(home, ".cursor", "hooks.json");
+  const originalLog = console.log;
+
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(wakatimeCli), { recursive: true });
+  fs.writeFileSync(wakatimeCli, "");
+  fs.writeFileSync(wakatimeConfig, "[settings]\napi_key = test\n");
+  console.log = () => {};
+
+  try {
+    cli.install({
+      homeDir: home,
+      cursorHooks,
+      wakatimeCli,
+      wakatimeConfig,
+      platform: "darwin",
+    });
+  } finally {
+    console.log = originalLog;
+  }
+
+  assert.equal(cli.isWakatimeAiSyncDisabled({ wakatimeConfig }), true);
+  assert.match(fs.readFileSync(wakatimeConfig, "utf8"), /sync_ai_disabled = true/);
+  assert.doesNotThrow(() => cli.validateSetup({
+    wakatimeCli,
+    wakatimeConfig,
+    runtime: "macos",
+  }));
+});
