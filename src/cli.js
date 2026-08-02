@@ -165,18 +165,18 @@ function isWakatimeAiSyncDisabled(paths = getPaths()) {
   return readWakatimeConfigSetting(paths.wakatimeConfig, "sync_ai_disabled") === "true";
 }
 
-function ensureWakatimeAiSyncDisabled(paths = getPaths()) {
+function ensureWakatimeAiSyncEnabled(paths = getPaths()) {
   const readablePath = toReadableHostPath(paths.wakatimeConfig);
 
   if (!fs.existsSync(readablePath)) {
     return false;
   }
 
-  if (isWakatimeAiSyncDisabled(paths)) {
+  if (!isWakatimeAiSyncDisabled(paths)) {
     return false;
   }
 
-  setWakatimeConfigSetting(paths.wakatimeConfig, "sync_ai_disabled", "true");
+  setWakatimeConfigSetting(paths.wakatimeConfig, "sync_ai_disabled", "false");
   return true;
 }
 
@@ -835,8 +835,8 @@ function validateSetup(paths) {
 
   if (!fs.existsSync(toReadableHostPath(paths.wakatimeConfig))) {
     failures.push(`missing WakaTime config: ${paths.wakatimeConfig}`);
-  } else if (!isWakatimeAiSyncDisabled(paths)) {
-    failures.push(`WakaTime AI transcript sync must be disabled: ${paths.wakatimeConfig}`);
+  } else if (isWakatimeAiSyncDisabled(paths)) {
+    failures.push(`WakaTime AI transcript sync must be enabled: ${paths.wakatimeConfig}`);
   }
 
   if (failures.length > 0) {
@@ -1146,7 +1146,6 @@ function sendHeartbeat(params, target, paths = getPaths()) {
     paths.wakatimeLog,
     "--heartbeat-rate-limit-seconds",
     "60",
-    "--sync-ai-disabled",
     "--timeout",
     "30",
   ];
@@ -1546,7 +1545,7 @@ function install(options = {}) {
   const paths = getPaths(options);
   ensureConfigFile(paths);
   ensureWindowsConfigFile(paths);
-  ensureWakatimeAiSyncDisabled(paths);
+  ensureWakatimeAiSyncEnabled(paths);
 
   if (!options.skipChecks) {
     warnOnInvalidSetup(paths);
@@ -1708,7 +1707,7 @@ module.exports = {
   warnOnInvalidSetup,
   install,
   buildPluginString,
-  ensureWakatimeAiSyncDisabled,
+  ensureWakatimeAiSyncEnabled,
   isWakatimeAiSyncDisabled,
   parseOptions,
   toReadableHostPath,
