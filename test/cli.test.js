@@ -381,3 +381,96 @@ test("install enables WakaTime global AI transcript sync", () => {
     runtime: "macos",
   }));
 });
+
+test("Linux CLI discovery selects architecture binaries and excludes Darwin binaries", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-linux-arch-"));
+  const previousPath = process.env.PATH;
+  const previousCli = process.env.WAKATIME_CLI_PATH;
+  process.env.PATH = "";
+  delete process.env.WAKATIME_CLI_PATH;
+  try {
+    const dir = path.join(home, ".wakatime");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "wakatime-cli-darwin-arm64"), "");
+    for (const [arch, name] of [["x64", "amd64"], ["arm64", "arm64"], ["ia32", "386"], ["arm", "arm"]]) {
+      const options = { platform: "linux", isWsl: false, arch, homeDir: home };
+      const binary = path.join(dir, `wakatime-cli-linux-${name}`);
+      assert.equal(cli.resolveRuntimePaths(options).wakatimeCli, binary);
+      fs.writeFileSync(binary, "");
+      const paths = cli.resolveRuntimePaths(options);
+      assert.equal(paths.wakatimeCli, binary);
+      assert.equal(paths.cursorWindowsHooks, null);
+      assert.equal(cli.toHeartbeatPath("/home/user/project/main.js", paths), "/home/user/project/main.js");
+      fs.unlinkSync(binary);
+    }
+    const generic = path.join(dir, "wakatime-cli");
+    fs.writeFileSync(generic, "");
+    assert.equal(cli.resolveRuntimePaths({ platform: "linux", isWsl: false, homeDir: home }).wakatimeCli, generic);
+  } finally {
+    process.env.PATH = previousPath;
+    if (previousCli === undefined) delete process.env.WAKATIME_CLI_PATH;
+    else process.env.WAKATIME_CLI_PATH = previousCli;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("native installed hooks preserve CLI overrides and send Linux file/project heartbeats", () => {
+  const { spawnSync } = require("node:child_process");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-native-e2e-"));
+  const project = path.join(home, "project with spaces");
+  const binary = path.join(home, "capture-cli");
+  const capture = path.join(home, "heartbeats.jsonl");
+  const config = path.join(home, "custom config.cfg");
+  fs.mkdirSync(project);
+  const source = path.join(project, "main.js");
+  fs.writeFileSync(source, "export {};\n");
+  fs.writeFileSync(config, "[settings]\napi_key = test\n");
+  fs.writeFileSync(binary, `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`, { mode: 0o755 });
+  const options = { platform: "linux", isWsl: false, homeDir: home, wakatimeCli: binary, wakatimeConfig: config };
+  const paths = cli.resolveRuntimePaths(options);
+  const originalLog = console.log;
+  console.log = () => {};
+  try {
+    cli.install(options);
+    cli.install(options);
+    const hooks = JSON.parse(fs.readFileSync(paths.cursorHooks, "utf8")).hooks;
+    assert.equal(hooks.afterAgentResponse.length, 1);
+    assert.equal(hooks.afterFileEdit.length, 1);
+    assert.equal(hooks.postToolUse.length, 1);
+    const base = { conversation_id: "c", generation_id: "g", workspace_roots: [project] };
+    const invoke = (event, payload) => {
+      const result = spawnSync("/bin/sh", ["-c", hooks[event][0].command], {
+        input: JSON.stringify({ ...base, ...payload, hook_event_name: event }), encoding: "utf8", cwd: home,
+        env: { ...process.env, CURSOR_PROJECT_DIR: "", WAKATIME_CLI_PATH: "/missing/cli" },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), {});
+    };
+    invoke("afterFileEdit", { file_path: source });
+    assert.equal(fs.existsSync(capture), false);
+    invoke("afterAgentResponse", {});
+    let calls = fs.readFileSync(capture, "utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][calls[0].indexOf("--entity") + 1], source);
+    assert.equal(calls[0][calls[0].indexOf("--project-folder") + 1], project);
+    assert.equal(calls[0][calls[0].indexOf("--config") + 1], config);
+    assert.equal(calls[0][calls[0].indexOf("--plugin") + 1], `cursor-agent/${require("../package.json").version}`);
+    assert.ok(calls[0].includes("--write"));
+    invoke("afterAgentResponse", { generation_id: "next" });
+    calls = fs.readFileSync(capture, "utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1][calls[1].indexOf("--entity") + 1], project);
+    assert.equal(calls[1][calls[1].indexOf("--entity-type") + 1], "app");
+    invoke("afterAgentResponse", { generation_id: "next" });
+    assert.equal(fs.readFileSync(capture, "utf8").trim().split("\n").length, 2);
+  } finally {
+    console.log = originalLog;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("native WakaTime command options support explicit paths", () => {
+  assert.equal(cli.parseOptions(["--wakatime-cli", "/custom/cli"]).wakatimeCli, "/custom/cli");
+  assert.equal(cli.parseOptions(["--wakatime-config=/custom/config"]).wakatimeConfig, "/custom/config");
+  assert.throws(() => cli.parseOptions(["--wakatime-cli"]), /Missing value/);
+});

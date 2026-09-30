@@ -1,6 +1,6 @@
 # cursor-agent-wakatime
 
-WakaTime heartbeats for Cursor Agent.
+WakaTime heartbeats for Cursor Agent on macOS, native Linux, Windows, and WSL.
 
 > This package tracks Cursor Agent activity through Cursor hooks. It is not a replacement for the official WakaTime editor plugin for normal typing/editing time.
 
@@ -26,7 +26,8 @@ WakaTime CLI lookup:
 | Environment | CLI path |
 | --- | --- |
 | Windows + WSL | `WAKATIME_CLI_PATH` or `/mnt/c/Users/<user>/.wakatime/wakatime-cli-windows-amd64.exe` |
-| macOS/native Linux | `WAKATIME_CLI_PATH`, `wakatime-cli` on `PATH`, Homebrew paths, then `~/.wakatime/wakatime-cli*` fallbacks |
+| macOS | `WAKATIME_CLI_PATH`, `wakatime-cli` on `PATH`, Homebrew paths, then `~/.wakatime/wakatime-cli*` fallbacks |
+| Native Linux | `WAKATIME_CLI_PATH`, `wakatime-cli` on `PATH`, then `~/.wakatime/wakatime-cli` or `~/.wakatime/wakatime-cli-linux-<arch>` (`amd64`, `arm64`, `386`, or `arm`) |
 
 > For Cursor installed on Windows but working on a project inside WSL, install and configure WakaTime on Windows. The hook runs from WSL but sends heartbeats through the Windows WakaTime CLI.
 
@@ -36,6 +37,16 @@ WakaTime CLI lookup:
 npm install -g cursor-agent-wakatime
 cursor-agent-wakatime install
 ```
+
+On native Linux, install and configure a Linux WakaTime CLI with a local `~/.wakatime.cfg`; Windows mounts and WSL are not required. Then run:
+
+```bash
+cursor-agent-wakatime install
+cursor-agent-wakatime doctor
+cursor-agent-wakatime test
+```
+
+For explicit paths, use `--wakatime-cli /path/to/wakatime-cli` and `--wakatime-config /path/to/.wakatime.cfg`. Native installed hooks retain both paths so they also work when Cursor has a different environment. The `hook-wsl` command name is retained for compatibility and runs natively on Linux and macOS.
 
 Restart Cursor after installing or changing hooks.
 

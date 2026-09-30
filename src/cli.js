@@ -537,10 +537,10 @@ function findNativeWakatimeCli(homeDir, options = {}) {
     return process.env.WAKATIME_CLI_PATH;
   }
 
+  const platform = options.platform || process.platform;
   const globalCandidates = [
     findCommand("wakatime-cli"),
-    "/opt/homebrew/bin/wakatime-cli",
-    "/usr/local/bin/wakatime-cli",
+    ...(platform === "darwin" ? ["/opt/homebrew/bin/wakatime-cli", "/usr/local/bin/wakatime-cli"] : []),
   ].filter(Boolean);
   const globalExisting = globalCandidates.find((candidate) => fs.existsSync(candidate));
 
@@ -548,17 +548,17 @@ function findNativeWakatimeCli(homeDir, options = {}) {
     return globalExisting;
   }
 
-  const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
   const platformName = platform === "darwin" ? "darwin" : platform;
-  const archNames = arch === "x64" ? ["amd64", "x64"] : [arch];
+  const archNames = arch === "x64" ? ["amd64", "x64"]
+    : arch === "ia32" ? ["386", "ia32"] : [arch];
   const localCandidates = [
     path.join(homeDir, ".wakatime", "wakatime-cli"),
     ...archNames.map((arch) => path.join(homeDir, ".wakatime", `wakatime-cli-${platformName}-${arch}`)),
   ];
   const localExisting = localCandidates.find((candidate) => fs.existsSync(candidate));
 
-  return localExisting || localCandidates[0];
+  return localExisting || (platform === "linux" ? localCandidates[1] : localCandidates[0]);
 }
 
 function mergeFileMapEntry(fileMap, filePath, isWrite, cwd) {
@@ -733,7 +733,7 @@ function resolveRuntimePaths(options = {}) {
 }
 
 function getPaths(options = {}) {
-  return resolveRuntimePaths(options);
+  return resolveRuntimePaths({ ...activeOptions, ...options });
 }
 
 function getConfigFilePath(options = {}) {
@@ -1251,6 +1251,10 @@ function buildWslHookEntry(paths = getPaths()) {
       "node",
       quotePosixShellArg(BIN_PATH),
       "hook-wsl",
+      "--wakatime-cli",
+      quotePosixShellArg(paths.wakatimeCli),
+      "--wakatime-config",
+      quotePosixShellArg(paths.wakatimeConfig),
       "--state-file",
       quotePosixShellArg(paths.stateFile),
       "--queue-file",
@@ -1331,7 +1335,16 @@ function parseOptions(args) {
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
 
-    if (arg === "--skip-checks") {
+    if (arg === "--wakatime-cli" || arg === "--wakatime-config") {
+      if (!args[index + 1] || args[index + 1].startsWith("--")) {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      options[arg === "--wakatime-cli" ? "wakatimeCli" : "wakatimeConfig"] = args[++index];
+    } else if (arg.startsWith("--wakatime-cli=")) {
+      options.wakatimeCli = arg.slice("--wakatime-cli=".length);
+    } else if (arg.startsWith("--wakatime-config=")) {
+      options.wakatimeConfig = arg.slice("--wakatime-config=".length);
+    } else if (arg === "--skip-checks") {
       options.skipChecks = true;
     } else if (arg === "--state-file") {
       options.stateFile = args[index + 1];
@@ -1663,6 +1676,8 @@ function test(target) {
 async function run(argv) {
   const [command, ...rest] = argv;
   const options = parseOptions(rest);
+  activeOptions = options;
+  cachedConfig = undefined;
 
   switch (command) {
     case "hook-wsl":

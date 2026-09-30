@@ -1,6 +1,6 @@
 {
   "name": "cursor-agent-wakatime",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "WakaTime heartbeats for Cursor Agent hooks.",
   "main": "./src/cli.js",
   "bin": {
@@ -19,7 +19,7 @@
     "uninstall:local": "node ./bin/cursor-agent-wakatime.js uninstall",
     "status": "node ./bin/cursor-agent-wakatime.js status",
     "doctor": "node ./bin/cursor-agent-wakatime.js doctor",
-    "test": "node --test",
+    "test": "node --test test/*.test.js",
     "test:heartbeat": "node ./bin/cursor-agent-wakatime.js test",
     "prepublishOnly": "npm run check && npm test && npm pack --dry-run"
   },
