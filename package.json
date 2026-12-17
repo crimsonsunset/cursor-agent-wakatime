@@ -1,6 +1,6 @@
 {
   "name": "cursor-agent-wakatime",
-  "version": "0.1.14",
+  "version": "0.2.0",
   "description": "WakaTime heartbeats for Cursor Agent hooks.",
   "main": "./src/cli.js",
   "bin": {
@@ -35,12 +35,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ryanhiizy/cursor-agent-wakatime.git"
+    "url": "git+https://github.com/crimsonsunset/cursor-agent-wakatime.git"
   },
   "bugs": {
-    "url": "https://github.com/ryanhiizy/cursor-agent-wakatime/issues"
+    "url": "https://github.com/crimsonsunset/cursor-agent-wakatime/issues"
   },
-  "homepage": "https://github.com/ryanhiizy/cursor-agent-wakatime#readme",
+  "homepage": "https://github.com/crimsonsunset/cursor-agent-wakatime#readme",
   "publishConfig": {
     "access": "public"
   },

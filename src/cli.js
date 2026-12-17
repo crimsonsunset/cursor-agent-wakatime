@@ -1,14 +1,16 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const packageJson = require("../package.json");
+const { readSpan, writeSpan, pruneSpans, spanHeartbeatTimes } = require("./span");
 
 const VERSION = packageJson.version;
 const ROOT_DIR = path.resolve(__dirname, "..");
 const BIN_PATH = path.join(ROOT_DIR, "bin", "cursor-agent-wakatime.js");
 const HOOK_COMMAND_MARKER = "cursor-agent-wakatime";
-const DEFAULT_WAKATIME_EDITOR = "cursor-agent";
+const DEFAULT_WAKATIME_EDITOR = "cursor";
+const DEFAULT_WAKATIME_PLUGIN = "cursor-wakatime";
 const WINDOWS_ABSOLUTE_PATH_PATTERN = /^[A-Za-z]:[\\/]/;
 const DEFAULT_MAX_FILE_HEARTBEATS_PER_HOOK = 30;
 const MAX_TRACKED_TURNS = 100;
@@ -18,6 +20,7 @@ const DEFAULT_CONFIG = {
   maxFileHeartbeats: DEFAULT_MAX_FILE_HEARTBEATS_PER_HOOK,
 };
 const CONFIG_FILE_NAME = "cursor-agent-wakatime.config.json";
+const HOOK_EVENTS = ["beforeSubmitPrompt", "afterAgentResponse", "afterFileEdit", "postToolUse", "stop"];
 const WRITE_TOOL_NAMES = new Set([
   "Create",
   "Delete",
@@ -1116,13 +1119,8 @@ function buildWakatimeLaunch(wakatimeCli) {
 
 function buildPluginString(options = {}) {
   const editorName = options.editorName || process.env.CURSOR_AGENT_WAKATIME_EDITOR || DEFAULT_WAKATIME_EDITOR;
-  const pluginName = options.pluginName || process.env.CURSOR_AGENT_WAKATIME_PLUGIN || "";
-
-  if (pluginName) {
-    return `${editorName}/1.0.0 ${pluginName}/${VERSION}`;
-  }
-
-  return `${editorName}/${VERSION}`;
+  const pluginName = options.pluginName || process.env.CURSOR_AGENT_WAKATIME_PLUGIN || DEFAULT_WAKATIME_PLUGIN;
+  return `${editorName}/1.0.0 ${pluginName}/${VERSION}`;
 }
 
 function sendHeartbeat(params, target, paths = getPaths()) {
@@ -1197,6 +1195,109 @@ function sendProjectHeartbeat(cwd, target, projectRoot = resolveProjectRoot(cwd)
     entityType: "app",
     project,
   }, target, paths);
+}
+
+/**
+ * Sends one `ai coding` app heartbeat per span time for the project, through a detached wakatime-cli
+ * so the hook returns immediately. The last time is the primary heartbeat, the rest go as extras.
+ * @param {number[]} times - Ascending unix seconds.
+ * @param {string} projectRoot - Primary worktree root.
+ * @param {string} target - Hook target (local/wsl/windows).
+ * @returns {boolean} True when a send was launched.
+ */
+function sendSpanHeartbeats(times, projectRoot, target) {
+  const paths = getPaths();
+
+  if (times.length === 0 || !commandOrFileExists(paths.wakatimeCli)) {
+    return false;
+  }
+
+  const entity = toHeartbeatPath(projectRoot, paths);
+  const project = basenameAny(projectRoot);
+  const extras = times.slice(0, -1).map((time) => ({ entity, type: "app", category: "ai coding", project, time }));
+  const args = [
+    "--entity", entity,
+    "--entity-type", "app",
+    "--category", "ai coding",
+    "--project", project,
+    "--time", String(times.at(-1)),
+    "--plugin", buildPluginString(),
+    "--config", paths.wakatimeConfig,
+    "--log-file", paths.wakatimeLog,
+    "--heartbeat-rate-limit-seconds", "0",
+    "--timeout", "30",
+    "--extra-heartbeats",
+  ];
+  const launch = buildWakatimeLaunch(paths.wakatimeCli);
+  const input = JSON.stringify(extras);
+  logDebug(`span heartbeats project=${project} count=${times.length} from=${times[0]} to=${times.at(-1)}`, target);
+
+  if (target === "windows") {
+    return spawnSync(launch.command, [...launch.argsPrefix, ...args], { input, windowsHide: true }).status === 0;
+  }
+
+  const inputFile = path.join(os.tmpdir(), `cursor-agent-wakatime-${process.pid}-${Date.now()}.json`);
+  fs.writeFileSync(inputFile, input);
+  const command = [launch.command, ...launch.argsPrefix, ...args].map(quotePosixShellArg).join(" ");
+  const child = spawn("/bin/sh", ["-c", `${command} < ${quotePosixShellArg(inputFile)}; rm -f ${quotePosixShellArg(inputFile)}`], {
+    detached: true,
+    stdio: "ignore",
+  });
+  child.unref();
+  return true;
+}
+
+/**
+ * Span state directory next to the hook state file.
+ * @returns {string}
+ */
+function getSpansDir() {
+  return path.join(path.dirname(toReadableHostPath(getStateFilePath())), "cursor-agent-wakatime-spans");
+}
+
+/**
+ * Turn start: remember when the prompt was submitted for this conversation.
+ * @param {object} payload - Hook payload.
+ * @param {number} now - Unix seconds.
+ */
+function recordTurnStart(payload, now) {
+  const conversationId = payload.conversation_id || payload.session_id;
+
+  if (!conversationId) {
+    return;
+  }
+
+  const dir = getSpansDir();
+  pruneSpans(dir, now);
+  writeSpan(dir, conversationId, { ...readSpan(dir, conversationId), start: now });
+}
+
+/**
+ * Turn end: send heartbeats across the turn so far (plus a short gap since the previous turn).
+ * `afterAgentResponse` can fire before `stop`, so it moves the start up to now; `stop` clears it.
+ * @param {object} payload - Hook payload.
+ * @param {string} cwd
+ * @param {string} target
+ * @param {number} now - Unix seconds.
+ */
+function sendTurnSpan(payload, cwd, target, now) {
+  const conversationId = payload.conversation_id || payload.session_id;
+
+  if (!conversationId) {
+    return;
+  }
+
+  const dir = getSpansDir();
+  const span = readSpan(dir, conversationId);
+  const times = spanHeartbeatTimes(span, now);
+
+  if (times.length === 0) {
+    return;
+  }
+
+  const isStop = String(payload.hook_event_name).toLowerCase() === "stop";
+  writeSpan(dir, conversationId, isStop ? { lastEnd: now } : { lastEnd: now, start: now });
+  sendSpanHeartbeats(times, resolveProjectRoot(cwd), target);
 }
 
 function getMaxFileHeartbeats() {
@@ -1413,6 +1514,17 @@ async function runHook(target, options = {}) {
   }
 
   logDebug(`received input bytes=${rawInput.length}`, target);
+  const now = Math.floor(Date.now() / 1000);
+
+  if (eventName === "beforesubmitprompt") {
+    recordTurnStart(payload, now);
+    process.stdout.write('{"continue":true}\n');
+    return;
+  }
+
+  if (eventName === "afteragentresponse" || eventName === "stop") {
+    sendTurnSpan(payload, cwd, target, now);
+  }
 
   if (eventName && eventName !== "afteragentresponse" && eventName !== "stop") {
     logDebug(`skipped unsupported hook event=${eventName}`, target);
@@ -1487,9 +1599,18 @@ function writeHookConfig(filePath, hookEntry, matcher) {
 
   const nextHooks = { ...(config.hooks || {}) };
 
-  for (const eventName of ["afterAgentResponse", "afterFileEdit", "postToolUse"]) {
+  for (const eventName of HOOK_EVENTS) {
     nextHooks[eventName] = removeOurHookEntries(nextHooks[eventName], matcher);
   }
+
+  nextHooks.beforeSubmitPrompt = [
+    ...(nextHooks.beforeSubmitPrompt || []),
+    hookEntry,
+  ];
+  nextHooks.stop = [
+    ...(nextHooks.stop || []),
+    hookEntry,
+  ];
 
   nextHooks.afterAgentResponse = [
     ...(nextHooks.afterAgentResponse || []),
@@ -1519,7 +1640,7 @@ function removeHookConfig(filePath, matcher) {
 
   let changed = false;
 
-  for (const eventName of ["afterAgentResponse", "afterFileEdit", "postToolUse"]) {
+  for (const eventName of HOOK_EVENTS) {
     if (!Array.isArray(existing.hooks[eventName])) {
       continue;
     }
