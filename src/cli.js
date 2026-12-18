@@ -2,8 +2,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
+const { parseArgs } = require("node:util");
 const packageJson = require("../package.json");
-const { readSpan, writeSpan, pruneSpans, spanHeartbeatTimes } = require("./span");
+const { MAX_SPAN_SECONDS, readSpan, writeSpan, pruneSpans, spanHeartbeatTimes } = require("./span");
 
 const VERSION = packageJson.version;
 const ROOT_DIR = path.resolve(__dirname, "..");
@@ -1203,9 +1204,10 @@ function sendProjectHeartbeat(cwd, target, projectRoot = resolveProjectRoot(cwd)
  * @param {number[]} times - Ascending unix seconds.
  * @param {string} projectRoot - Primary worktree root.
  * @param {string} target - Hook target (local/wsl/windows).
- * @returns {boolean} True when a send was launched.
+ * @param {{wait?: boolean}} [options] - `wait` runs wakatime-cli in the foreground and reports its exit.
+ * @returns {boolean} True when a send was launched (or, with `wait`, finished with exit 0).
  */
-function sendSpanHeartbeats(times, projectRoot, target) {
+function sendSpanHeartbeats(times, projectRoot, target, options = {}) {
   const paths = getPaths();
 
   if (times.length === 0 || !commandOrFileExists(paths.wakatimeCli)) {
@@ -1232,7 +1234,7 @@ function sendSpanHeartbeats(times, projectRoot, target) {
   const input = JSON.stringify(extras);
   logDebug(`span heartbeats project=${project} count=${times.length} from=${times[0]} to=${times.at(-1)}`, target);
 
-  if (target === "windows") {
+  if (target === "windows" || options.wait) {
     return spawnSync(launch.command, [...launch.argsPrefix, ...args], { input, windowsHide: true }).status === 0;
   }
 
@@ -1298,6 +1300,53 @@ function sendTurnSpan(payload, cwd, target, now) {
   const isStop = String(payload.hook_event_name).toLowerCase() === "stop";
   writeSpan(dir, conversationId, isStop ? { lastEnd: now } : { lastEnd: now, start: now });
   sendSpanHeartbeats(times, resolveProjectRoot(cwd), target);
+}
+
+/**
+ * `send-span --start <unix> --end <unix> --cwd <dir> [--dry-run]`: sends one finished span's heartbeats
+ * the same way the live hook does (same spacing, project rollup and plugin string), and waits for wakatime-cli.
+ * For backfills. No gap fill: the caller merges gaps itself. Spans over `MAX_SPAN_SECONDS` are refused.
+ * @param {string[]} args - Arguments after the command name.
+ */
+function sendSpan(args) {
+  const { values } = parseArgs({
+    args,
+    options: {
+      start: { type: "string" },
+      end: { type: "string" },
+      cwd: { type: "string" },
+      "dry-run": { type: "boolean", default: false },
+    },
+  });
+  const start = Number(values.start);
+  const end = Number(values.end);
+
+  if (!values.start || !values.end || !values.cwd || !Number.isInteger(start) || !Number.isInteger(end)) {
+    console.error("Usage: cursor-agent-wakatime send-span --start <unix seconds> --end <unix seconds> --cwd <dir> [--dry-run]");
+    process.exit(1);
+  }
+
+  const times = spanHeartbeatTimes({ start }, end, { gapFillSeconds: 0 });
+
+  if (times.length === 0) {
+    console.error(`Span refused: end must be >= start and at most ${MAX_SPAN_SECONDS}s after it.`);
+    process.exit(1);
+  }
+
+  const projectRoot = resolveProjectRoot(values.cwd);
+  const target = getPaths().runtime === "windows" ? "windows" : "wsl";
+  const isSent = values["dry-run"] || sendSpanHeartbeats(times, projectRoot, target, { wait: true });
+  console.log(JSON.stringify({
+    ok: isSent,
+    dryRun: values["dry-run"],
+    project: basenameAny(projectRoot),
+    projectRoot,
+    beats: times.length,
+    from: times[0],
+    to: times.at(-1),
+    plugin: buildPluginString(),
+  }));
+  process.exit(isSent ? 0 : 1);
 }
 
 function getMaxFileHeartbeats() {
@@ -1828,8 +1877,11 @@ async function run(argv) {
     case "test-windows":
       test("windows");
       return;
+    case "send-span":
+      sendSpan(options.rest);
+      return;
     default:
-      console.log("Usage: cursor-agent-wakatime <install|uninstall|status|doctor|test|test-wsl|test-windows|hook-wsl|hook-windows> [--skip-checks]");
+      console.log("Usage: cursor-agent-wakatime <install|uninstall|status|doctor|test|test-wsl|test-windows|hook-wsl|hook-windows|send-span> [--skip-checks]");
   }
 }
 

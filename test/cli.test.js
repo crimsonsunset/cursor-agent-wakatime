@@ -489,3 +489,33 @@ test("native WakaTime command options support explicit paths", () => {
   assert.equal(cli.parseOptions(["--wakatime-config=/custom/config"]).wakatimeConfig, "/custom/config");
   assert.throws(() => cli.parseOptions(["--wakatime-cli"]), /Missing value/);
 });
+
+test("send-span sends a finished span through wakatime-cli and waits for it", () => {
+  const { spawnSync } = require("node:child_process");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-send-span-"));
+  const project = path.join(home, "proj");
+  const binary = path.join(home, "capture-cli");
+  const capture = path.join(home, "calls.jsonl");
+  fs.mkdirSync(project);
+  fs.writeFileSync(binary, `#!${process.execPath}\nconst fs=require('node:fs');fs.appendFileSync(${JSON.stringify(capture)}, JSON.stringify({args:process.argv.slice(2),stdin:fs.readFileSync(0,'utf8')}) + '\\n');\n`, { mode: 0o755 });
+  const bin = path.join(__dirname, "..", "bin", "cursor-agent-wakatime.js");
+  const run = (args) => spawnSync(process.execPath, [bin, "send-span", ...args], {
+    encoding: "utf8", env: { ...process.env, HOME: home, WAKATIME_CLI_PATH: binary },
+  });
+  try {
+    const sent = run(["--start", "1000", "--end", "1600", "--cwd", project]);
+    assert.equal(sent.status, 0, sent.stderr);
+    assert.equal(JSON.parse(sent.stdout).beats, 6);
+    const [call] = fs.readFileSync(capture, "utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(call.args[call.args.indexOf("--time") + 1], "1600");
+    assert.equal(call.args[call.args.indexOf("--project") + 1], "proj");
+    assert.deepEqual(JSON.parse(call.stdin).map((beat) => beat.time), [1000, 1120, 1240, 1360, 1480]);
+
+    assert.equal(run(["--start", "1000", "--end", "1600", "--cwd", project, "--dry-run"]).status, 0);
+    assert.equal(run(["--start", "0", "--end", "21601", "--cwd", project]).status, 1);
+    assert.equal(run(["--start", "1000", "--cwd", project]).status, 1);
+    assert.equal(fs.readFileSync(capture, "utf8").trim().split("\n").length, 1);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
